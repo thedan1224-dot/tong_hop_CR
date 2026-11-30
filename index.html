@@ -2818,6 +2818,7 @@ function hdCellHTML(h,c,ed){
   if(c.f==='kq'){const r=hdRes(h,c.k);return `<td class="ro t ${r==='Đạt'?'kq-ok':r==='Không đạt'?'kq-bad':''}" data-c="${i}">${esc(r)}</td>`}
   const dv=hdDisp(h,c),num=c.f==='v',ro=!ed||(c.f==='ht'&&c.k===0&&linked);
   if(ro){const w2=c.f==='ht';return `<td class="ro${num?'':' t'}${w2?' w2':''}" data-c="${i}"${c.f==='ht'&&c.k===0&&linked?' title="Mã nhiệt luyện lần 1 lấy từ Bảng tổng"':''}>${w2?wbrH(dv):esc(dv)}</td>`}
+  if(c.f==='t')return `<td class="dc${dv?'':' empty'}" data-c="${i}"><input size="1" class="cell" data-c="${i}" value="${esc(dv)}" placeholder="dd/mm/yyyy" autocomplete="off"><button class="dcb" tabindex="-1" data-ha="cal" title="Chọn ngày trên lịch (Alt+↓)">📅</button><input type="date" class="dp" tabindex="-1" aria-hidden="true"></td>`;
   return `<td data-c="${i}"><input size="1" class="cell${num?' n':''}" data-c="${i}" value="${esc(dv)}" autocomplete="off"></td>`}
 function hdRowHTML(h,no,cols,ed){
   const fin=hdFinal(h),linked=!!h.rid;
@@ -2826,12 +2827,20 @@ function hdRowHTML(h,no,cols,ed){
    (ed?`<button class="ic hd-del" tabindex="-1" data-ha="del" title="${linked?'Xóa dữ liệu độ cứng của dòng này (dòng vẫn còn vì đang liên kết Bảng tổng)':'Xóa dòng này'}">✕</button>`:'')+'</td>';
   for(const c of cols)s+=hdCellHTML(h,c,ed);
   return s+'</tr>'}
+/* mở lịch tháng cho ô Ngày kiểm tra độ cứng; ngày chọn được ghi như khi gõ tay */
+function hdCal(btn){
+  const td=btn.closest('td'),inp=td&&td.querySelector('input.cell'),dp=td&&td.querySelector('input.dp');if(!inp||!dp)return;
+  if(!canEdit('hard')){toast('Bạn không có quyền sửa độ cứng sản phẩm');return}
+  dp.value=parseDate(inp.value,'dmy')||'';
+  dp.onchange=()=>{if(!dp.value)return;const nv=fmtDate(dp.value);if(nv===inp.value)return;inp.value=nv;inp.dispatchEvent(new Event('change',{bubbles:true}))};
+  try{if(typeof dp.showPicker==='function'){dp.showPicker();return}}catch(e){}
+  dp.style.pointerEvents='auto';dp.focus();dp.click();setTimeout(()=>{dp.style.pointerEvents=''},500)}
 function hdRefreshRow(tr,h){
   tr.classList.toggle('fail',hdFinal(h)==='Không đạt');
   tr.querySelectorAll('td[data-c]').forEach(td=>{const c=HDC[+td.dataset.c];
     if(c.f==='tb'){const tb=hdTB(h,c.k);td.textContent=tb==null?'':fmt(tb,1);td.classList.toggle('bad',hdRes(h,c.k)==='Không đạt')}
     else if(c.f==='kq'){const r=hdRes(h,c.k);td.textContent=r;td.className='ro t '+(r==='Đạt'?'kq-ok':r==='Không đạt'?'kq-bad':'')}
-    else{const el=td.firstElementChild;if(el&&el.tagName==='INPUT'&&el!==document.activeElement){const nv=String(hdDisp(h,c));if(el.value!==nv)el.value=nv}}})}
+    else{const el=td.firstElementChild;if(el&&el.tagName==='INPUT'&&el!==document.activeElement){const nv=String(hdDisp(h,c));if(el.value!==nv)el.value=nv}if(c.f==='t')td.classList.toggle('empty',!hdDisp(h,c))}})}
 function hdFiltered(){
   const q=$('h-q').value.trim().toLowerCase(),g=$('h-grade').value,res=$('h-res').value,src=$('h-src').value,f=$('h-from').value,t=$('h-to').value;
   let rows=[];
@@ -3042,6 +3051,7 @@ function hSelInit(){
     if(/[\t\n]/.test(text.replace(/\r?\n$/,''))){e.preventDefault();const c=hCellAt(t);if(c)hPasteAt(c.r,c.p,text,false)}});
 }
 function hdInit(){
+  $('hardTbl').addEventListener('keydown',e=>{if(e.altKey&&e.key==='ArrowDown'&&e.target.classList&&e.target.classList.contains('cell')){const b=e.target.parentElement.querySelector('button.dcb');if(b){e.preventDefault();hdCal(b)}}});
   const redo=()=>{HD_PAGE=1e9;HD_GO_END=true;renderHard()};
   ['h-q','h-grade','h-res','h-src','h-from','h-to'].forEach(i=>$(i).oninput=redo);
   $('h-year').onchange=e=>{HD_Y=e.target.value;try{localStorage.setItem(LS+'_hyear',HD_Y)}catch(_){}redo()};
@@ -3072,6 +3082,7 @@ function hdInit(){
   tb.addEventListener('focusin',e=>{if(e.target.classList&&e.target.classList.contains('cell')&&e.target.tagName==='INPUT')e.target.select()});
   tb.addEventListener('click',e=>{
     const b=e.target.closest('button[data-ha]');if(!b)return;
+    if(b.dataset.ha==='cal'){hdCal(b);return}
     const tr=b.closest('tr'),h=HARD.find(x=>x.id===tr.dataset.hid);if(!h)return;
     if(b.dataset.ha==='goto'){showPage('list');gotoRecord(h.rid);return}
     if(b.dataset.ha==='del'){
@@ -3215,7 +3226,7 @@ async function auChangeOwnPw(){
 const lvLabel={edit:'Được sửa',view:'Chỉ xem',none:'Ẩn mục này'};
 function auChips(u){
   if(u.admin)return '<span class="e">Toàn quyền</span>';
-  return AU_SECS.map(([k,n])=>{const v=(u.perm||{})[k]||'none';if(v==='none')return '';
+  return AU_SECS.map(([k,n])=>{const pq=u.perm||{},v=pq[k]||(k==='furn'?pq.prod:k==='nl'?pq.rep:k==='chem'?pq.hard:'')||'none';if(v==='none')return '';
     const extra=k==='list'&&v==='edit'?' ('+((u.colg||[0,1,2,3]).length===4?'mọi cột':(u.colg||[]).length?'cột: '+(u.colg||[]).map(i=>['thông tin','nhiệt luyện','kết quả','đơn hàng'][i]).join(', '):'không cột nào')+(u.rowops===false?'; không thêm/xóa dòng':'')+')':'';
     return `<span class="${v==='edit'?'e':'v'}">${esc(n.replace(/ \(.*\)/,''))}: ${v==='edit'?'Sửa':'Xem'}${extra}</span>`}).join('')}
 function renderUsers(){
@@ -3250,7 +3261,7 @@ function umBuildMatrix(u){
   const p=u.perm||{};
   let h='<table class="matrix"><tbody>';
   AU_SECS.forEach(([k,n,t])=>{
-    h+=`<tr><td>${esc(n)}</td><td><select data-sec="${k}">${(t==='e'?['edit','view','none']:['view','none']).map(v=>`<option value="${v}" ${(p[k]||'none')===v?'selected':''}>${lvLabel[v]}</option>`).join('')}</select></td></tr>`;
+    h+=`<tr><td>${esc(n)}</td><td><select data-sec="${k}">${(t==='e'?['edit','view','none']:['view','none']).map(v=>`<option value="${v}" ${(p[k]||(k==='furn'?p.prod:k==='nl'?p.rep:k==='chem'?p.hard:'')||'none')===v?'selected':''}>${lvLabel[v]}</option>`).join('')}</select></td></tr>`;
     if(k==='list')h+=`<tr id="um-listx"><td colspan="2" style="padding-left:24px;background:#f8fafc"><div class="muted" style="font-size:12px;margin-bottom:4px">Khi được sửa Bảng tổng — chỉ cho sửa các nhóm cột:</div>${AU_COLG.map((n,i)=>`<label style="flex-direction:row;align-items:center;gap:6px;color:var(--txt);font-size:12.5px;margin:2px 0"><input type="checkbox" data-colg="${i}" ${(u.colg||[0,1,2,3]).includes(i)?'checked':''}> ${esc(n)}</label>`).join('')}<label style="flex-direction:row;align-items:center;gap:6px;color:var(--txt);font-size:12.5px;margin:6px 0 0"><input type="checkbox" id="um-rowops" ${u.rowops===false?'':'checked'}> Được thêm / xóa dòng</label></td></tr>`});
   $('um-matrix').innerHTML=h+'</tbody></table>';umSync()}
 function umSync(){
