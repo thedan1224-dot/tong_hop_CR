@@ -1352,7 +1352,23 @@ function setCell(r,c,val){
   return false;
 }
 const GROUP_CELLS=new Set([5,6,33,34,35,36,38,39,40,42,43,44]);
+let STICKY=new Set(),STICKY_SIG='',MELT_PROP=false;
+const FILTER_IDS=['f-q','f-grade','f-res','f-nbt','f-from','f-to','f-shared','f-tfrom','f-tto','f-tstat','f-prod','f-pcode','f-melt','f-bar','f-htc','f-order','f-run','f-fail','f-note','f-miss','f-tick','f-lha','f-lu','f-lt','f-lr','f-lno'];
+function filterSig(){try{return FILTER_IDS.map(i=>{const e=$(i);return e?e.value:''}).join('\u0001')+'\u0002'+(typeof YEAR!=='undefined'?YEAR:'')+'\u0002'+JSON.stringify(COLF,(k,v)=>v instanceof Set?[...v]:v)}catch(e){return ''}}
+/* sửa Tôi / Ram / thông số NL (cột 12-13, 18-32) ở dòng ĐẦU của mẻ đúc -> các dòng sau cùng Melt No tự điền theo (ô trống, hoặc ô đang trùng giá trị cũ của dòng đầu) */
+function shareMelt(r,c,old){
+  const m=U(r.melt);if(!m)return;const rows=DB.records.filter(x=>U(x.melt)===m);if(rows.length<2||rows[0]!==r)return;
+  const get=x=>c<=13?String((x.ht||[])[c-10]==null?'':x.ht[c-10]):String((x.proc||[])[c-14]==null?'':x.proc[c-14]),nv=get(r);
+  rows.slice(1).forEach(x=>{const cur=get(x);if(cur!==''&&cur!==old)return;
+    if(c<=13){x.ht=x.ht||['','','',''];x.ht[c-10]=nv}else{x.proc=x.proc||[];for(let i=x.proc.length;i<c-14;i++)x.proc[i]='';x.proc[c-14]=nv}
+    x.by=auName();x.at=Date.now();STICKY.add(x.id);MELT_PROP=true})}
 function setCellG(r,c,val){
+  const prop=(c===12||c===13||(c>=18&&c<=32))&&!!r.melt;
+  const old=prop?(c<=13?String((r.ht||[])[c-10]==null?'':r.ht[c-10]):String((r.proc||[])[c-14]==null?'':r.proc[c-14])):'';
+  const ok=setCellG0(r,c,val);
+  if(ok){STICKY.add(r.id);STICKY_SIG=filterSig();if(prop)shareMelt(r,c,old)}
+  return ok}
+function setCellG0(r,c,val){
   if(!GROUP_CELLS.has(c))return setCell(r,c,val);
   if(r.inh&&(c===5||c===6)){const was=r[c===5?'melt':'bar'];if(String(val).trim()!==was){r.inh=false;return setCell(r,c,val)}return true}
   if(!setCell(r,c,val))return false;
@@ -1446,6 +1462,7 @@ function getFiltered(){
   let rows=DB.records.filter(inYear).map(r=>({r,e:evaluate(r)})).filter(({r,e})=>
     (!g||r.grade===g)&&(!res||e.result===res)&&(!nb||(nb==='(trống)'?!r.nbt:r.nbt===nb))&&(!f||(r.date&&r.date>=f))&&(!t||(r.date&&r.date<=t))&&(!sh||si.kind(r))&&(!tf||(r.tdate&&r.tdate>=tf))&&(!tt||(r.tdate&&r.tdate<=tt))&&(!ts||(ts==='has'?!!r.tdate:!r.tdate))&&
     (!q||[r.melt,r.bar,r.product,r.pcode,r.pnote,r.order,r.note,r.note2,...(r.ht||[])].join(' ').toLowerCase().includes(q))&&advOK(r,e));
+  if(STICKY.size){if(filterSig()!==STICKY_SIG)STICKY.clear();else{const have=new Set(rows.map(x=>x.r.id));DB.records.forEach(r=>{if(STICKY.has(r.id)&&!have.has(r.id)&&inYear(r))rows.push({r,e:evaluate(r)})})}}
   {const so=$('f-sort').value,dk=x=>x.r.date||'';
     if(so==='asc')rows.sort((a,b)=>!dk(a)!==!dk(b)?(dk(a)?-1:1):dk(a)<dk(b)?-1:dk(a)>dk(b)?1:0);
     else if(so==='desc')rows.sort((a,b)=>dk(b)<dk(a)?-1:dk(b)>dk(a)?1:0)}
@@ -3839,6 +3856,7 @@ function init(){
       }
     }
     r.by=auName();r.at=Date.now();save();
+    if(MELT_PROP){MELT_PROP=false;renderListKeepScroll();return}
     if(GROUP_CELLS.has(c)){const g=groupOf(r);if(g.length>1||!r.inh){renderListKeepScroll();return}}
     refreshRow(tr,r);
   });
