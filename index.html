@@ -2664,7 +2664,7 @@ const hdN=s=>String(s==null?'':s).replace(/[\s\u200a-\u200f\u2028\u2029\u202f\u2
 const hdKey=x=>hdN(x.melt)+'|'+hdN(x.product)+'|'+hdN(x.pcode);
 const hdNum=x=>{if(x==null||x==='')return null;const n=typeof x==='number'?x:Number(String(x).trim().replace(',','.'));return isFinite(n)?n:null};
 const hdVal=s=>{s=String(s==null?'':s).replace(/[\u200a\u200b\xa0]/g,'').trim();if(s===''||s.startsWith('#'))return null;const n=Number(s.replace(',','.'));return isFinite(n)?n:s};
-const htOf=r=>{const j=(r.ht||[]).filter(x=>x).join('-');return j||r.htcode||''};
+const htOf=r=>{const j=(r.ht||[]).map((x,i)=>i===2&&x?lotSplit(x).base:x).filter(x=>x).join('-');return j||r.htcode||''};
 /* dòng từ mảng [ngày đúc, mã đúc, mác, sản phẩm, mã sản phẩm, MNL×4, ngày KT×4, độ cứng×12, ghi chú×4] */
 function hdFromArr(a){const h=hdNew(),s=x=>x==null?'':String(x);
   h.date=s(a[0]);h.melt=s(a[1]);h.grade=s(a[2]);h.product=s(a[3]);h.pcode=s(a[4]);
@@ -2873,9 +2873,16 @@ function hdFiltered(){
       if(res==='pend'&&hdHasHB(h))return}
     if(q&&![h.melt,h.product,h.pcode,h.grade,...h.ht,...h.n].join(' ').toLowerCase().includes(q))return;
     rows.push({h,i})});
-  const so=x=>HARD_ORD.has(x.h)?HARD_ORD.get(x.h):1e9+x.i;
+  /* thứ tự = thứ tự dòng trong Bảng tổng, rồi đến số thứ tự mã sản phẩm; tính trực tiếp, không phụ thuộc HARD_ORD (có thể cũ/rỗng khi dữ liệu vừa tải từ cloud) */
+  const ri=new Map();DB.records.forEach((r,i)=>ri.set(r.id,i));
+  const so=(a,b)=>{const ra=ri.get(a.h.rid),rb=ri.get(b.h.rid),da=ra!=null,db=rb!=null;
+    if(da!==db)return da?-1:1;
+    if(da&&ra!==rb)return ra-rb;
+    if(da){const na=Number(a.h.num),nb=Number(b.h.num);if(isFinite(na)&&isFinite(nb)&&na!==nb)return na-nb;
+      if(HARD_ORD.has(a.h)&&HARD_ORD.has(b.h))return HARD_ORD.get(a.h)-HARD_ORD.get(b.h)}
+    return a.i-b.i};
   const dk=x=>x.h.date||'';
-  rows.sort((a,b)=>!dk(a)!==!dk(b)?(dk(a)?-1:1):dk(a)<dk(b)?-1:dk(a)>dk(b)?1:so(a)-so(b));
+  rows.sort((a,b)=>!dk(a)!==!dk(b)?(dk(a)?-1:1):dk(a)<dk(b)?-1:dk(a)>dk(b)?1:so(a,b));
   return rows.map(x=>x.h)}
 function renderHard(){
   $('hv-detail').classList.toggle('on',HD_MODE==='detail');$('hv-month').classList.toggle('on',HD_MODE==='month');
