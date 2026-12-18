@@ -1673,8 +1673,11 @@ function nlModel(g){
     .forEach(([k,n])=>{if(!cond[k])warn.push(n)});
   /* độ cứng lấy từ tab "Độ cứng sản phẩm": mỗi mã sản phẩm (kể cả dải 121→126) một dòng; lấy đúng lần nhiệt luyện theo mã NL */
   const rows=[];
+  const exNums=r=>{const note=[r.pnote,r.note,r.note2].filter(Boolean).join(' ');
+    const m=note.match(/bỏ\s*mã\s*[:：-]?\s*([\d\s,;，、.\-–—]+)/i);if(!m)return [];
+    return (m[1].match(/\d{1,6}/g)||[]).map(x=>x.replace(/^0+(?=\d)/,''))};
   g.recs.forEach(r=>{
-    const code=htOf(r);
+    const code=htOf(r),ex=exNums(r);
     hdExpand(r).forEach(it=>{
       const cand=HARD.filter(x=>(x.rid===r.id&&x.num===it.num)||(!x.rid&&hdN(x.melt)===hdN(r.melt)&&hdN(x.pcode)===hdN(it.code)));
       const h=cand.find(x=>hdHasData(x)&&x.v.some(y=>y!=null))||cand[0];
@@ -1688,6 +1691,8 @@ function nlModel(g){
       }
       /* Scrap: gõ "scrap" vào ô độ cứng (tab Độ cứng sản phẩm) -> 4 ô độ cứng đều hiện scrap, chữ bôi vàng */
       if(hb.some(v=>/scrap/i.test(v))){const w=hb.find(v=>/scrap/i.test(v));hb=hb.map(v=>v===''?w:v);avg=/scrap/i.test(avg)?avg:w}
+      {const own=String(it.num||'').replace(/^0+(?=\d)/,'')||(String(it.code||'').match(/(\d{1,6})$/)||[])[1]&&String(it.code).match(/(\d{1,6})$/)[1].replace(/^0+(?=\d)/,'');
+       if(own&&ex.includes(own)){hb=['scrap','scrap','scrap'];avg='scrap'}}
       rows.push({r,product:r.product||'',pcode:it.code||'',melt:r.melt||'',hold:nlHold(r,g),hb,avg});
     });
   });
