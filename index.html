@@ -443,6 +443,7 @@ body.nl-on #cloud-sync-status{display:none!important;visibility:hidden!important
   </details>
   <div class="toolbar">
    <button class="btn pri" id="btn-new">+ Thêm dòng</button>
+   <button class="btn" id="btn-snap" title="Lấy lại dòng đã xóa hoặc quay về bản lưu cũ">🕘 Lấy lại dữ liệu cũ</button>
    <button class="btn" id="btn-freeze" title="Giữ cố định các cột từ Ngày đúc đến Mã mẫu thử khi kéo thanh cuộn ngang">📌 Cố định cột: Bật</button>
    <button class="btn" id="btn-cols" title="Chọn các cột muốn ẩn / hiện trong bảng Tổng">👁 Ẩn/hiện cột</button>
    <button class="btn" id="btn-wide" title="Ẩn thanh tiêu đề và bộ lọc để xem bảng rộng nhất (Esc để thoát)">⤢ Mở rộng bảng</button>
@@ -980,7 +981,7 @@ function importProducts(rows){
 }
 function mergeImportedProducts(p){const key=x=>U(x.product)+'|'+U(x.grade);const old=new Map(DB.products.map(x=>[key(x),x]));p.forEach(x=>{const o=old.get(key(x));if(o){if(o.paint)x.paint=o.paint;if(o.perBox!=null)x.perBox=o.perBox}});const ks=new Set(p.map(key));return DB.products.filter(x=>x.custom&&!ks.has(key(x))).concat(p)}
 function seedProducts(){return PRODUCTS_SEED.split(';').map(s=>{const p=s.split('|');const n=i=>p[i]==='-'?null:Number(p[i]);return {product:p[0],grade:p[1],ht:[n(2),n(3),n(4),n(5)]}})}
-function save(){try{localStorage.setItem(LS,JSON.stringify(DB))}catch(e){alert('Không lưu được dữ liệu: '+e.message)}try{if(syncHard())hdSave()}catch(e){console.error(e)}try{cloudMarkDirty()}catch(e){}}
+function save(){try{localStorage.setItem(LS,JSON.stringify(DB))}catch(e){alert('Không lưu được dữ liệu: '+e.message)}try{if(syncHard())hdSave()}catch(e){console.error(e)}try{cloudMarkDirty()}catch(e){}try{snapAuto()}catch(e){}}
 function load(){
   try{const s=localStorage.getItem(LS);if(s){const d=JSON.parse(s);DB.records=d.records||[];DB.products=d.products||[];DB.stds=migrateStds(d);DB.chem=d.chem&&typeof d.chem==='object'?d.chem:{};DB.chemStd=Array.isArray(d.chemStd)?d.chemStd:null}}catch(e){}
   if(!DB.products.length)DB.products=seedProducts();
@@ -1841,6 +1842,91 @@ function nlInit(){
   $('nl-pdf').onclick=nlDownloadPDF;
 }
 
+/* ===== Lấy lại dữ liệu cũ: thùng rác dòng đã xóa + bản lưu tự động (IndexedDB) ===== */
+const SNAP_DB='nbt_snap_v1',TRASH_K=LS+'_trash';let SNAP_T=0,SNAP_TIMER=null,SNAP_BUSY=Promise.resolve();
+function snapOpen(){return new Promise((res,rej)=>{try{const q=indexedDB.open(SNAP_DB,1);q.onupgradeneeded=()=>q.result.createObjectStore('s',{keyPath:'id',autoIncrement:true});q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error)}catch(e){rej(e)}})}
+const snapReq=(r)=>new Promise((res,rej)=>{r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
+const snapPayload=()=>JSON.stringify(Object.assign({},DB,{hardTSV:HARD.map(hdPack).join('\n'),furn:FD}));
+const snapHash=s=>{let h=5381;for(let i=0;i<s.length;i++)h=((h<<5)+h+s.charCodeAt(i))|0;return s.length+':'+h};
+async function snapPack(s){try{if(window.CompressionStream){const b=await new Response(new Blob([s]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();return {gz:1,buf:b}}}catch(e){}return {gz:0,buf:s}}
+async function snapUnpack(x){if(!x.gz)return x.buf;return await new Response(new Blob([x.buf]).stream().pipeThrough(new DecompressionStream('gzip'))).text()}
+/* chụp bản lưu NGAY (nội dung lấy đồng bộ lúc gọi, ghi vào kho sau) */
+function snapNow(label,force){
+  if(!window.indexedDB)return SNAP_BUSY;
+  let s;try{s=snapPayload()}catch(e){return SNAP_BUSY}
+  const hs=snapHash(s),n=DB.records.length,by=typeof auName==='function'?auName():'';SNAP_T=Date.now();
+  SNAP_BUSY=SNAP_BUSY.then(async()=>{try{
+    const db=await snapOpen(),all=await snapReq(db.transaction('s').objectStore('s').getAll());
+    const last=all.reduce((a,b)=>!a||b.t>a.t?b:a,null);
+    if(!force&&last&&last.h===hs){db.close();return}
+    const p=await snapPack(s),tx=db.transaction('s','readwrite'),st=tx.objectStore('s');
+    st.add({t:Date.now(),label:label||'Tự động',n,by,h:hs,gz:p.gz,buf:p.buf});
+    /* giữ: mọi bản trong 24 giờ (tối đa 60) + bản mới nhất mỗi ngày trong 30 ngày */
+    const now=Date.now(),keep=new Set(),days=new Set();
+    all.sort((a,b)=>b.t-a.t).forEach(x=>{if(now-x.t<864e5){if(keep.size<60)keep.add(x.id)}else if(now-x.t<30*864e5){const d=new Date(x.t).toDateString();if(!days.has(d)){days.add(d);keep.add(x.id)}}});
+    all.forEach(x=>{if(!keep.has(x.id))st.delete(x.id)});
+    await new Promise(r=>{tx.oncomplete=tx.onerror=tx.onabort=r});db.close();
+  }catch(e){console.error('snap',e)}});
+  return SNAP_BUSY}
+function snapAuto(){if(SNAP_TIMER||Date.now()-SNAP_T<10*60*1000)return;SNAP_TIMER=setTimeout(()=>{SNAP_TIMER=null;snapNow('Tự động')},4000)}
+function trashGet(){try{return JSON.parse(localStorage.getItem(TRASH_K)||'[]')}catch(e){return[]}}
+function trashAdd(ids){
+  const set=new Set(ids),now=Date.now(),by=typeof auName==='function'?auName():'';
+  const add=[];DB.records.forEach((r,i)=>{if(set.has(r.id))add.push({t:now,by,i,r:JSON.parse(JSON.stringify(r))})});if(!add.length)return;
+  let t=trashGet().filter(x=>now-x.t<90*864e5).concat(add).slice(-500);
+  try{localStorage.setItem(TRASH_K,JSON.stringify(t))}catch(e){try{localStorage.setItem(TRASH_K,JSON.stringify(t.slice(-80)))}catch(e2){}}}
+function trashPut(items){ /* items: [{i,r}] lấy lại dòng, đặt về đúng vị trí cũ */
+  const have=new Set(DB.records.map(r=>r.id));let n=0;
+  items.slice().sort((a,b)=>a.i-b.i).forEach(x=>{if(have.has(x.r.id))return;DB.records.splice(Math.min(x.i,DB.records.length),0,x.r);have.add(x.r.id);n++});
+  return n}
+function snapApply(d){
+  DB.records=d.records;DB.products=d.products||DB.products;DB.stds=migrateStds(d);DB.chem=d.chem&&typeof d.chem==='object'?d.chem:{};DB.chemStd=Array.isArray(d.chemStd)?d.chemStd:null;
+  if(typeof d.hardTSV==='string')HARD=d.hardTSV.split('\n').filter(Boolean).map(hdUnpack);if(d.furn&&typeof d.furn==='object'){FD=d.furn;fSave()}
+  selected.clear();save();hdSave()}
+function snapUI(){
+  const old=document.getElementById('snapBox');if(old)old.remove();
+  const ed=canEdit('data'),box=document.createElement('div');box.id='snapBox';
+  box.style.cssText='position:fixed;inset:0;background:rgba(20,30,45,.45);z-index:9000;display:flex;align-items:flex-start;justify-content:center;padding:40px 12px;overflow:auto';
+  box.innerHTML=`<div style="background:#fff;border-radius:10px;max-width:960px;width:100%;padding:16px 18px;box-shadow:0 10px 40px rgba(0,0,0,.3)"><div style="display:flex;align-items:center"><h3 style="margin:0;flex:1">🕘 Lấy lại dữ liệu cũ</h3><button class="btn" id="sn-x">Đóng</button></div>
+   <h4 style="margin:14px 0 4px">1. Dòng đã xóa (thùng rác — giữ 90 ngày)</h4><div id="sn-trash"></div>
+   ${ed?'<h4 style="margin:18px 0 4px">2. Bản lưu tự động (quay về một mốc thời gian)</h4><div class="hint" style="margin:0 0 6px">Phần mềm tự chụp lại dữ liệu khi mở, khi sửa (cách nhau ≥10 phút), và ngay trước khi xóa dòng, xóa toàn bộ, khôi phục file hoặc lấy dữ liệu từ máy chủ. Lưu ngay trên máy này.</div><div id="sn-list">Đang đọc…</div><div id="sn-miss"></div>':'<div class="hint" style="margin-top:14px">Bản lưu tự động chỉ dành cho người có quyền Dữ liệu.</div>'}</div>`;
+  document.body.appendChild(box);box.onclick=e=>{if(e.target===box)box.remove()};$('sn-x').onclick=()=>box.remove();
+  const fd=t=>new Date(t).toLocaleString('vi-VN');
+  const drawTrash=()=>{const t=trashGet().slice().reverse(),el=$('sn-trash');
+    if(!t.length){el.innerHTML='<div class="muted">Chưa có dòng nào bị xóa.</div>';return}
+    el.innerHTML=`<div style="max-height:260px;overflow:auto"><table class="dgrid" style="width:100%"><thead><tr><th></th><th>Xóa lúc</th><th>Người xóa</th><th>Ngày đúc</th><th>Sản phẩm</th><th>Mã sản phẩm</th><th>Melt No</th></tr></thead><tbody>`+t.map((x,k)=>`<tr><td><input type="checkbox" data-k="${t.length-1-k}"></td><td>${esc(fd(x.t))}</td><td>${esc(x.by||'')}</td><td>${esc(fmtDate(x.r.date))}</td><td>${esc(x.r.product||'')}</td><td>${esc(x.r.pcode||'')}</td><td>${esc(x.r.melt||'')}</td></tr>`).join('')+`</tbody></table></div><div class="toolbar" style="margin-top:6px"><button class="btn pri" id="sn-tr-go">Lấy lại các dòng đã tick</button><button class="btn" id="sn-tr-all">Tick tất cả</button></div>`;
+    $('sn-tr-all').onclick=()=>el.querySelectorAll('input[data-k]').forEach(c=>c.checked=true);
+    $('sn-tr-go').onclick=()=>{if(!rowOK()){toast('Bạn không có quyền thêm dòng');return}
+      const all=trashGet(),ks=[...el.querySelectorAll('input[data-k]:checked')].map(c=>+c.dataset.k);if(!ks.length){toast('Hãy tick ít nhất một dòng');return}
+      const pick=ks.map(k=>all[k]);snapNow('Trước khi lấy lại dòng từ thùng rác');
+      const n=trashPut(pick.map(x=>({i:x.i,r:x.r})));
+      const ids=new Set(pick.map(x=>x.r.id));try{localStorage.setItem(TRASH_K,JSON.stringify(all.filter(x=>!ids.has(x.r.id))))}catch(e){}
+      auLog('Lấy lại '+n+' dòng từ thùng rác');save();refresh();drawTrash();toast('Đã lấy lại '+n+' dòng'+(n<pick.length?' ('+(pick.length-n)+' dòng đã có sẵn nên bỏ qua)':''))}};
+  drawTrash();
+  if(!ed)return;
+  const drawSnaps=async()=>{const el=$('sn-list');
+    try{await SNAP_BUSY;const db=await snapOpen(),all=(await snapReq(db.transaction('s').objectStore('s').getAll())).sort((a,b)=>b.t-a.t);db.close();
+      if(!all.length){el.innerHTML='<div class="muted">Chưa có bản lưu nào — sẽ có sau vài phút sử dụng.</div>';return}
+      el.innerHTML=`<div style="max-height:300px;overflow:auto"><table class="dgrid" style="width:100%"><thead><tr><th>Thời điểm</th><th>Lý do</th><th>Người</th><th>Số dòng</th><th></th></tr></thead><tbody>`+all.map(x=>`<tr><td>${esc(fd(x.t))}</td><td>${esc(x.label)}</td><td>${esc(x.by||'')}</td><td style="text-align:right">${x.n}</td><td style="white-space:nowrap"><button class="btn" data-sn="miss" data-id="${x.id}">Xem dòng bị mất</button> <button class="btn dng" data-sn="all" data-id="${x.id}">Khôi phục toàn bộ</button></td></tr>`).join('')+'</tbody></table></div>';
+    }catch(e){el.innerHTML='<div class="msg err" style="display:block">Không đọc được bản lưu: '+esc(e.message||e)+'</div>'}};
+  const getSnap=async id=>{const db=await snapOpen(),x=await snapReq(db.transaction('s').objectStore('s').get(id));db.close();return JSON.parse(await snapUnpack(x))};
+  $('sn-list').onclick=async e=>{const b=e.target.closest('button[data-sn]');if(!b)return;const id=+b.dataset.id;
+    try{const d=await getSnap(id);
+      if(b.dataset.sn==='all'){
+        if(!auGuard('data','khôi phục dữ liệu'))return;
+        if(!confirm('Khôi phục TOÀN BỘ dữ liệu về lúc '+b.closest('tr').children[0].textContent+' ('+d.records.length+' dòng)?\n\nDữ liệu hiện tại sẽ được chụp lại thành 1 bản lưu trước khi thay, nên vẫn quay lại được.'))return;
+        await snapNow('Trước khi khôi phục bản lưu cũ',true);snapApply(d);auLog('Khôi phục bản lưu tự động '+b.closest('tr').children[0].textContent);
+        YEAR=yearStats().years[0]||'all';renderData();refresh();box.remove();alert('Đã khôi phục '+DB.records.length+' dòng.');return}
+      const have=new Set(DB.records.map(r=>r.id)),miss=d.records.map((r,i)=>({i,r})).filter(x=>!have.has(x.r.id)),m=$('sn-miss');
+      if(!miss.length){m.innerHTML='<div class="muted" style="margin-top:8px">Bản lưu này không có dòng nào mà hiện tại đang thiếu.</div>';return}
+      m.innerHTML=`<h4 style="margin:12px 0 4px">${miss.length} dòng có trong bản lưu nhưng hiện không còn</h4><div style="max-height:260px;overflow:auto"><table class="dgrid" style="width:100%"><thead><tr><th></th><th>Ngày đúc</th><th>Sản phẩm</th><th>Mã sản phẩm</th><th>Melt No</th></tr></thead><tbody>`+miss.map((x,k)=>`<tr><td><input type="checkbox" data-m="${k}" checked></td><td>${esc(fmtDate(x.r.date))}</td><td>${esc(x.r.product||'')}</td><td>${esc(x.r.pcode||'')}</td><td>${esc(x.r.melt||'')}</td></tr>`).join('')+`</tbody></table></div><div class="toolbar" style="margin-top:6px"><button class="btn pri" id="sn-miss-go">Lấy lại các dòng đã tick</button></div>`;
+      $('sn-miss-go').onclick=()=>{if(!rowOK()){toast('Bạn không có quyền thêm dòng');return}
+        const pick=[...m.querySelectorAll('input[data-m]:checked')].map(c=>miss[+c.dataset.m]);if(!pick.length)return;
+        snapNow('Trước khi lấy lại dòng từ bản lưu');const n=trashPut(pick);auLog('Lấy lại '+n+' dòng từ bản lưu tự động');save();refresh();m.innerHTML='';toast('Đã lấy lại '+n+' dòng (dữ liệu độ cứng đi kèm tự gắn lại nếu còn)')}
+    }catch(x){alert('Không thực hiện được: '+(x.message||x))}};
+  drawSnaps()}
+setTimeout(()=>snapNow('Khi mở phần mềm'),5000);
+
 /* ===== Báo cáo NL: tải thẳng PDF (tên file đầy đủ, không qua hộp thoại in) ===== */
 const NL_PW=595.28,NL_PH=841.89,NL_SC=3;
 function nlCss(){return [...document.querySelectorAll('style')].filter(x=>x.id!=='nl-page-style').map(x=>x.textContent).join('\n').replace(/&/g,'&amp;').replace(/</g,'&lt;')}
@@ -2457,6 +2543,7 @@ function deleteRecords(ids,label){
   const del=new Set(ids);if(!del.size)return;pushUndo(label);auLog('Xóa '+del.size+' dòng Bảng tổng');
   // nếu xóa dòng đại diện của nhóm dùng chung mẫu thử thì dòng kế tiếp trở thành dòng đại diện mới
   DB.records.forEach((r,i)=>{if(!del.has(r.id)||r.inh)return;for(let j=i+1;j<DB.records.length&&DB.records[j].inh;j++){if(!del.has(DB.records[j].id)){DB.records[j].inh=false;break}}});
+  trashAdd([...del]);snapNow('Trước khi xóa '+del.size+' dòng');
   DB.records=DB.records.filter(r=>!del.has(r.id));del.forEach(id=>selected.delete(id));
   save();clearSel();renderList();toast('Đã xóa '+del.size+' dòng',{label:'Hoàn tác',fn:undo});
 }
@@ -3884,6 +3971,7 @@ function init(){
     const r=blankRec(),d=new Date();r.date=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
     DB.records.push(r);save();gotoRecord(r.id);
   };
+  $('btn-snap').onclick=snapUI;
   $('btn-exp').onclick=()=>download('bang-tong-'+new Date().toISOString().slice(0,10)+'.csv',toCSV(getFiltered()),'text/csv');
   ['dr-from','dr-to','dr-title'].forEach(i=>$(i).oninput=dayRefresh);$('dr-title').onchange=dayRefresh;
   $('dr-save').onclick=daySave;$('dr-copy').onclick=dayCopy;
@@ -4035,13 +4123,13 @@ function init(){
     save();YEAR=yearStats().years[0]||'all';msg($('i-msg'),'Hoàn tất — '+report(r,type==='tong'?'Tổng':'Cơ tính')+'.');$('i-text').value='';renderData();
   };
   $('b-exp').onclick=()=>download('sao-luu-co-tinh-'+new Date().toISOString().slice(0,10)+'.json',JSON.stringify(Object.assign({},DB,{hardTSV:HARD.map(hdPack).join('\n'),furn:FD})),'application/json');
-  $('b-file').onchange=e=>{const f=e.target.files[0];if(!f)return;if(!auGuard('data','khôi phục dữ liệu')){e.target.value='';return}const rd=new FileReader();rd.onload=()=>{try{const d=JSON.parse(rd.result);if(!Array.isArray(d.records))throw new Error('Sai định dạng');if(!confirm('Khôi phục sẽ thay thế toàn bộ dữ liệu hiện tại. Tiếp tục?'))return;DB.records=d.records;DB.products=d.products||DB.products;DB.stds=migrateStds(d);DB.chem=d.chem&&typeof d.chem==='object'?d.chem:{};DB.chemStd=Array.isArray(d.chemStd)?d.chemStd:null;if(typeof d.hardTSV==='string')HARD=d.hardTSV.split('\n').filter(Boolean).map(hdUnpack);if(d.furn&&typeof d.furn==='object'){FD=d.furn;fSave()}save();hdSave();auLog('Khôi phục dữ liệu từ bản sao lưu');YEAR=yearStats().years[0]||'all';renderData();alert('Đã khôi phục '+DB.records.length+' bản ghi.')}catch(x){alert('File không hợp lệ: '+x.message)}};rd.readAsText(f)};
+  $('b-file').onchange=e=>{const f=e.target.files[0];if(!f)return;if(!auGuard('data','khôi phục dữ liệu')){e.target.value='';return}const rd=new FileReader();rd.onload=()=>{try{const d=JSON.parse(rd.result);if(!Array.isArray(d.records))throw new Error('Sai định dạng');if(!confirm('Khôi phục sẽ thay thế toàn bộ dữ liệu hiện tại. Tiếp tục?'))return;snapNow('Trước khi khôi phục từ file',true);DB.records=d.records;DB.products=d.products||DB.products;DB.stds=migrateStds(d);DB.chem=d.chem&&typeof d.chem==='object'?d.chem:{};DB.chemStd=Array.isArray(d.chemStd)?d.chemStd:null;if(typeof d.hardTSV==='string')HARD=d.hardTSV.split('\n').filter(Boolean).map(hdUnpack);if(d.furn&&typeof d.furn==='object'){FD=d.furn;fSave()}save();hdSave();auLog('Khôi phục dữ liệu từ bản sao lưu');YEAR=yearStats().years[0]||'all';renderData();alert('Đã khôi phục '+DB.records.length+' bản ghi.')}catch(x){alert('File không hợp lệ: '+x.message)}};rd.readAsText(f)};
   $('b-csv').onclick=()=>download('co-tinh-toan-bo.csv',toCSV(DB.records.map(r=>({r,e:evaluate(r)}))),'text/csv');
-  $('b-clear').onclick=()=>{if(!auGuard('data','xóa dữ liệu'))return;if(confirm('Xóa TOÀN BỘ bản ghi? Hãy chắc chắn đã sao lưu.')){DB.records=[];selected.clear();save();YEAR='all';renderData()}};
+  $('b-clear').onclick=()=>{if(!auGuard('data','xóa dữ liệu'))return;if(confirm('Xóa TOÀN BỘ bản ghi? Hãy chắc chắn đã sao lưu.')){trashAdd(DB.records.map(r=>r.id));snapNow('Trước khi xóa toàn bộ dữ liệu',true);DB.records=[];selected.clear();save();YEAR='all';renderData()}};
   $('m-cancel').onclick=()=>$('modal').classList.remove('on');
   $('modal').onclick=e=>{if(e.target.id==='modal')$('modal').classList.remove('on')};
   $('m-save').onclick=saveForm;
-  $('m-del').onclick=()=>{if(!rowOK()){toast('Bạn không có quyền xóa dòng');return}if(confirm('Xóa bản ghi này?')){auLog('Xóa 1 dòng Bảng tổng (biểu mẫu)');DB.records=DB.records.filter(x=>x.id!==editId);selected.delete(editId);save();$('modal').classList.remove('on');refresh()}};
+  $('m-del').onclick=()=>{if(!rowOK()){toast('Bạn không có quyền xóa dòng');return}if(confirm('Xóa bản ghi này?')){auLog('Xóa 1 dòng Bảng tổng (biểu mẫu)');trashAdd([editId]);snapNow('Trước khi xóa 1 dòng');DB.records=DB.records.filter(x=>x.id!==editId);selected.delete(editId);save();$('modal').classList.remove('on');refresh()}};
   $('modal').addEventListener('input',e=>{const el=e.target;
     if(el.id==='m-product'){const p=prodByCode(el.value);if(p&&allGrades().includes(p.grade))$('m-grade').value=p.grade}
     updateLive()});
@@ -4065,7 +4153,7 @@ function init(){
     if($('x-replace').checked&&!confirm('Xóa toàn bộ bản ghi hiện có trước khi nhập?'))return;
     msg($('x-msg'),'Đang nhập dữ liệu…');
     try{
-      if($('x-replace').checked){DB.records=[];selected.clear()}
+      if($('x-replace').checked){snapNow('Trước khi nhập đè dữ liệu',true);DB.records=[];selected.clear()}
       const order={prod:0,tong:1,cotinh:2,hard:3};picks.sort((a,b)=>order[a.t]-order[b.t]);const out=[];
       for(const p of picks){
         const rows=XL.sheets[p.i]._rows||await XL.rows(XL.sheets[p.i]),nm=XL.sheets[p.i].name;
@@ -4103,7 +4191,7 @@ const cloudNow=()=>new Date().toLocaleTimeString('vi-VN');
 function cloudErrText(e){e=String(e||'Máy chủ từ chối');return e==='Unauthorized'?'Sai mã đồng bộ (SYNC_KEY trong Apps Script phải giống CLOUD_KEY trong index.html)':e}
 function cloudEditing(){if(Date.now()-CLOUD_TYPING<8000)return true;const m=document.getElementById('modal');return !!(m&&m.getClientRects().length&&getComputedStyle(m).display!=='none'&&getComputedStyle(m).visibility!=='hidden')}
 function cloudApply(x,stamp,sa){
-  if(!x||!x.db)return false;CLOUD_APPLYING=true;let auNeed=false;
+  if(!x||!x.db)return false;snapNow('Trước khi lấy dữ liệu từ máy chủ');CLOUD_APPLYING=true;let auNeed=false;
   try{
     try{auNeed=auAdopt(sa||x.auth)}catch(e){console.error('Lỗi áp dụng phân quyền',e)}
     DB=x.db;if(!Array.isArray(DB.records))DB.records=[];if(!Array.isArray(DB.products))DB.products=[];if(!DB.chem||typeof DB.chem!=='object')DB.chem={};
