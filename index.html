@@ -252,7 +252,7 @@ body.locked main,body.locked header{visibility:hidden}
 .recbox{background:#fff8e6;border:1px solid #e0a030;border-radius:8px;padding:12px 14px;margin-bottom:14px}
 .recbox code{font-size:18px;letter-spacing:2px;font-weight:700;color:#7a4b00}
 /* chế độ chỉ xem theo phân quyền */
-body.ro-list #btn-new,body.ro-list [data-a="add"],body.ro-list [data-a="del"],body.norow #btn-new,body.norow [data-a="add"],body.norow [data-a="del"],
+body.ro-list #btn-new,body.ro-list [data-a="add"],body.ro-list [data-a="ins"],body.norow [data-a="ins"],body.ro-list [data-a="del"],body.norow #btn-new,body.norow [data-a="add"],body.norow [data-a="del"],
 body.ro-list [data-sb="clear"],body.ro-list [data-sb="delrows"],body.ro-list [data-sb="delticked"],body.norow [data-sb="delrows"],body.norow [data-sb="delticked"],
 body.ro-list td.pn:not(.has) button.cn{display:none!important}
 body.ro-hard #hd-add,body.ro-hard .hd-del{display:none!important}
@@ -1474,7 +1474,7 @@ const nbCls=v=>v?'nb-'+String(v).split(' ')[0]:'';
 const badCell=(c,e)=>(c===37&&e.r20===false)||(c===41&&e.r40===false)||(c===45&&e.rhb===false)||(c===48&&e.result==='Không đạt');
 function rowHTML(x,si,no){
   const {r,e}=x;
-  let s=`<tr data-id="${r.id}"${rowCls(e,r)?` class="${rowCls(e,r)}"`:''}><td class="act"><span class="rn" title="Bấm để chọn cả dòng (Shift+bấm / kéo để chọn nhiều dòng)${r.by?' · Sửa lần cuối: '+esc(r.by)+' '+new Date(r.at).toLocaleString('vi-VN'):''}">${no}</span><input type="checkbox" class="rs" ${selected.has(r.id)?'checked':''}><button class="ic" data-a="edit" title="Mở form nhập chi tiết">✎</button><button class="ic" data-a="add" title="Thêm sản phẩm khác dùng chung mẻ nấu + mẫu thử này">⧉</button><button class="ic" data-a="del" title="Xóa dòng">✕</button></td>`;
+  let s=`<tr data-id="${r.id}"${rowCls(e,r)?` class="${rowCls(e,r)}"`:''}><td class="act"><span class="rn" title="Bấm để chọn cả dòng (Shift+bấm / kéo để chọn nhiều dòng)${r.by?' · Sửa lần cuối: '+esc(r.by)+' '+new Date(r.at).toLocaleString('vi-VN'):''}">${no}</span><input type="checkbox" class="rs" ${selected.has(r.id)?'checked':''}><button class="ic" data-a="edit" title="Mở form nhập chi tiết">✎</button><button class="ic" data-a="add" title="Thêm sản phẩm khác dùng chung mẻ nấu + mẫu thử này">⧉</button><button class="ic" data-a="ins" title="Chèn một dòng trống bên dưới dòng này (giữ Shift khi bấm: chèn lên trên)">＋</button><button class="ic" data-a="del" title="Xóa dòng">✕</button></td>`;
   for(let c=0;c<=48;c++){
     if(!vis(c))continue;
     const v=getCell(r,c,e);
@@ -3914,6 +3914,12 @@ function init(){
       const r=DB.records.find(x=>x.id===id),g=groupOf(r),last=g[g.length-1];
       const n=Object.assign(blankRec(),{date:r.date,grade:r.grade,inh:true});copyGroupInfo(g[0],n);
       DB.records.splice(DB.records.indexOf(last)+1,0,n);save();gotoRecord(n.id);
+    }
+    if(t.dataset.a==='ins'){
+      if(!rowOK()){toast('Bạn không có quyền thêm dòng');return}
+      const r=DB.records.find(x=>x.id===id),g=groupOf(r),n=Object.assign(blankRec(),{date:r.date});
+      const at=e.shiftKey?DB.records.indexOf(g[0]):DB.records.indexOf(g[g.length-1])+1; /* chèn ngoài nhóm dùng chung mẻ để không làm rời nhóm */
+      DB.records.splice(at,0,n);save();gotoRecord(n.id);toast(e.shiftKey?'Đã chèn 1 dòng trống phía trên':'Đã chèn 1 dòng trống bên dưới');
     }
     if(t.dataset.a==='del'){if(!rowOK()){toast('Bạn không có quyền xóa dòng');return}if(confirm('Xóa dòng này?'))deleteRecords([id],'xóa 1 dòng')}
   });
